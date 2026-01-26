@@ -1,0 +1,105 @@
+{
+  "$schema": "https://code.claude.com/schemas/hooks.json",
+  "description": "Task Master lifecycle hooks for automated task management",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/pre-write-check.sh",
+            "description": "Validate file writes don't conflict with active tasks"
+          }
+        ]
+      },
+      {
+        "matcher": "Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/pre-edit-check.sh",
+            "description": "Log file edits for task tracking"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/post-bash-check.sh",
+            "description": "Check for test failures and update task status"
+          }
+        ]
+      },
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/post-write-log.sh",
+            "description": "Log file creation for task progress"
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "matcher": "task-executor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/executor-start.sh",
+            "description": "Initialize task execution context"
+          }
+        ]
+      },
+      {
+        "matcher": "task-orchestrator",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/orchestrator-start.sh",
+            "description": "Load task queue state"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "matcher": "task-executor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/executor-complete.sh",
+            "description": "Finalize task execution and update status"
+          }
+        ]
+      },
+      {
+        "matcher": "task-checker",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/checker-complete.sh",
+            "description": "Process verification results"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/session-end.sh",
+            "description": "Save session state and task progress"
+          }
+        ]
+      }
+    ]
+  }
+}

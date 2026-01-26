@@ -1,6 +1,7 @@
 {
 	"name": "taskmaster",
-	"description": "A task management system for ambitious AI-driven development that doesn't overwhelm and confuse Cursor.",
+	"version": "1.0.0",
+	"description": "AI-powered task management with intelligent orchestration, subagents, skills, and ultrathink analysis for ambitious development workflows.",
 	"author": {
 		"name": "Hamster",
 		"url": "https://github.com/eyaltoledano/claude-task-master"
@@ -16,6 +17,49 @@
 		"automation",
 		"mcp",
 		"development",
-		"productivity"
-	]
+		"productivity",
+		"subagents",
+		"skills",
+		"ultrathink",
+		"planning"
+	],
+	"capabilities": {
+		"skills": [
+			"taskmaster-task-management",
+			"taskmaster-complexity-analysis",
+			"taskmaster-workflow-automation",
+			"taskmaster-prd-parsing",
+			"taskmaster-project-planning",
+			"taskmaster-ultrathink-analysis",
+			"taskmaster-plan-mode",
+			"taskmaster-code-review",
+			"taskmaster-implementation-guide",
+			"taskmaster-research-assistant"
+		],
+		"agents": [
+			"task-orchestrator",
+			"task-executor",
+			"task-checker",
+			"task-planner",
+			"task-researcher",
+			"task-background-worker",
+			"task-debugger"
+		],
+		"hooks": true,
+		"mcp": true
+	},
+	"features": {
+		"ultrathink": "Extended thinking mode for complex analysis and architecture decisions",
+		"planMode": "Safe read-only exploration and planning without modifications",
+		"subagents": "Specialized agents for orchestration, execution, verification, and planning",
+		"backgroundTasks": "Autonomous background execution for long-running operations",
+		"lifecycleHooks": "Automated task tracking and status updates via hooks"
+	},
+	"directories": {
+		"skills": "skills/",
+		"agents": "agents/",
+		"commands": "commands/",
+		"hooks": "hooks/",
+		"templates": "templates/"
+	}
 }

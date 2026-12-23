@@ -1,0 +1,17 @@
+{
+	"description": "Load current Task Master state into context when a session starts, resumes, is cleared, or is compacted",
+	"hooks": {
+		"SessionStart": [
+			{
+				"hooks": [
+					{
+						"type": "command",
+						"command": "node",
+						"args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session-context.mjs"],
+						"timeout": 20
+					}
+				]
+			}
+		]
+	}
+}

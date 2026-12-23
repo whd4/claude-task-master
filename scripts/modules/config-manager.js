@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import {
 	ALL_PROVIDERS,
+	AuthManager,
 	CUSTOM_PROVIDERS,
 	CUSTOM_PROVIDERS_ARRAY,
 	VALIDATED_PROVIDERS
@@ -72,6 +73,23 @@ const DEFAULTS = {
 let loadedConfig = null;
 let loadedConfigRoot = null; // Track which root loaded the config
 
+/**
+ * Suppress config file warnings (useful during API mode detection)
+ * Uses global object so it can be shared across modules without circular deps
+ * @param {boolean} suppress - Whether to suppress warnings
+ */
+export function setSuppressConfigWarnings(suppress) {
+	global._tmSuppressConfigWarnings = suppress;
+}
+
+/**
+ * Check if config warnings are currently suppressed
+ * @returns {boolean}
+ */
+export function isConfigWarningSuppressed() {
+	return global._tmSuppressConfigWarnings === true;
+}
+
 // Custom Error for configuration issues
 class ConfigurationError extends Error {
 	constructor(message) {
@@ -80,9 +98,10 @@ class ConfigurationError extends Error {
 	}
 }
 
-function _loadAndValidateConfig(explicitRoot = null) {
+function _loadAndValidateConfig(explicitRoot = null, options = {}) {
 	const defaults = DEFAULTS; // Use the defined defaults
 	let rootToUse = explicitRoot;
+	const { storageType } = options;
 	let configSource = explicitRoot
 		? `explicit root (${explicitRoot})`
 		: 'defaults (no root provided yet)';
@@ -114,7 +133,7 @@ function _loadAndValidateConfig(explicitRoot = null) {
 	if (hasProjectMarkers) {
 		// Only try to find config if we have project markers
 		// This prevents the repeated warnings during init
-		configPath = findConfigPath(null, { projectRoot: rootToUse });
+		configPath = findConfigPath(null, { projectRoot: rootToUse, storageType });
 	}
 
 	if (configPath) {
@@ -203,29 +222,36 @@ function _loadAndValidateConfig(explicitRoot = null) {
 		}
 	} else {
 		// Config file doesn't exist at the determined rootToUse.
-		if (explicitRoot) {
-			// Only warn if an explicit root was *expected*.
-			console.warn(
-				chalk.yellow(
-					`Warning: Configuration file not found at provided project root (${explicitRoot}). Using default configuration. Run 'task-master models --setup' to configure.`
-				)
-			);
-		} else {
-			// Don't warn about missing config during initialization
-			// Only warn if this looks like an existing project (has .taskmaster dir or legacy config marker)
-			const hasTaskmasterDir = fs.existsSync(
-				path.join(rootToUse, TASKMASTER_DIR)
-			);
-			const hasLegacyMarker = fs.existsSync(
-				path.join(rootToUse, LEGACY_CONFIG_FILE)
-			);
+		// Skip warnings if:
+		// 1. Global suppress flag is set (during API mode detection)
+		// 2. storageType is explicitly 'api' (remote storage mode - no local config expected)
+		const shouldWarn = !isConfigWarningSuppressed() && storageType !== 'api';
 
-			if (hasTaskmasterDir || hasLegacyMarker) {
+		if (shouldWarn) {
+			if (explicitRoot) {
+				// Warn about explicit root not having config
 				console.warn(
 					chalk.yellow(
-						`Warning: Configuration file not found at derived root (${rootToUse}). Using defaults.`
+						`Warning: Configuration file not found at provided project root (${explicitRoot}). Using default configuration. Run 'task-master models --setup' to configure.`
 					)
 				);
+			} else {
+				// Don't warn about missing config during initialization
+				// Only warn if this looks like an existing project (has .taskmaster dir or legacy config marker)
+				const hasTaskmasterDir = fs.existsSync(
+					path.join(rootToUse, TASKMASTER_DIR)
+				);
+				const hasLegacyMarker = fs.existsSync(
+					path.join(rootToUse, LEGACY_CONFIG_FILE)
+				);
+
+				if (hasTaskmasterDir || hasLegacyMarker) {
+					console.warn(
+						chalk.yellow(
+							`Warning: Configuration file not found at derived root (${rootToUse}). Using defaults.`
+						)
+					);
+				}
 			}
 		}
 		// Keep config as defaults
@@ -241,9 +267,11 @@ function _loadAndValidateConfig(explicitRoot = null) {
  * Handles MCP initialization context gracefully.
  * @param {string|null} explicitRoot - Optional explicit path to the project root.
  * @param {boolean} forceReload - Force reloading the config file.
+ * @param {object} options - Optional configuration options.
+ * @param {'api'|'file'|'auto'} [options.storageType] - Storage type to suppress warnings for API mode.
  * @returns {object} The loaded configuration object.
  */
-function getConfig(explicitRoot = null, forceReload = false) {
+function getConfig(explicitRoot = null, forceReload = false, options = {}) {
 	// Determine if a reload is necessary
 	const needsLoad =
 		!loadedConfig ||
@@ -251,7 +279,7 @@ function getConfig(explicitRoot = null, forceReload = false) {
 		(explicitRoot && explicitRoot !== loadedConfigRoot);
 
 	if (needsLoad) {
-		const newConfig = _loadAndValidateConfig(explicitRoot); // _load handles null explicitRoot
+		const newConfig = _loadAndValidateConfig(explicitRoot, options); // _load handles null explicitRoot
 
 		// Only update the global cache if loading was forced or if an explicit root
 		// was provided (meaning we attempted to load a specific project's config).
@@ -411,7 +439,10 @@ function validateCodexCliSettings(settings) {
 		outputLastMessageFile: z.string().optional(),
 		env: z.record(z.string(), z.string()).optional(),
 		verbose: z.boolean().optional(),
-		logger: z.union([z.object({}).passthrough(), z.literal(false)]).optional()
+		logger: z.union([z.object({}).passthrough(), z.literal(false)]).optional(),
+		reasoningEffort: z
+			.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh'])
+			.optional()
 	});
 
 	const CommandSpecificSchema = z
@@ -688,11 +719,11 @@ function getVertexProjectId(explicitRoot = null) {
 /**
  * Gets the Google Cloud location for Vertex AI from configuration
  * @param {string|null} explicitRoot - Optional explicit path to the project root.
- * @returns {string} The location or default value of "us-central1"
+ * @returns {string} The location
  */
 function getVertexLocation(explicitRoot = null) {
 	// Return value from config or default
-	return getGlobalConfig(explicitRoot).vertexLocation || 'us-central1';
+	return getGlobalConfig(explicitRoot).vertexLocation;
 }
 
 function getResponseLanguage(explicitRoot = null) {
@@ -1013,24 +1044,28 @@ function getAvailableModels() {
 			models
 				.filter((modelObj) => Boolean(modelObj.supported))
 				.forEach((modelObj) => {
-					// Basic name generation - can be improved
 					const modelId = modelObj.id;
 					const sweScore = modelObj.swe_score;
 					const cost = modelObj.cost_per_1m_tokens;
 					const allowedRoles = modelObj.allowed_roles || ['main', 'fallback'];
-					const nameParts = modelId
-						.split('-')
-						.map((p) => p.charAt(0).toUpperCase() + p.slice(1));
-					// Handle specific known names better if needed
-					let name = nameParts.join(' ');
-					if (modelId === 'claude-3.5-sonnet-20240620')
-						name = 'Claude 3.5 Sonnet';
-					if (modelId === 'claude-3-7-sonnet-20250219')
-						name = 'Claude 3.7 Sonnet';
-					if (modelId === 'gpt-4o') name = 'GPT-4o';
-					if (modelId === 'gpt-4-turbo') name = 'GPT-4 Turbo';
-					if (modelId === 'sonar-pro') name = 'Perplexity Sonar Pro';
-					if (modelId === 'sonar-mini') name = 'Perplexity Sonar Mini';
+
+					// Use name from JSON if available, otherwise generate from ID
+					let name = modelObj.name;
+					if (!name) {
+						const nameParts = modelId
+							.split('-')
+							.map((p) => p.charAt(0).toUpperCase() + p.slice(1));
+						name = nameParts.join(' ');
+						// Handle specific known names better if needed
+						if (modelId === 'claude-3.5-sonnet-20240620')
+							name = 'Claude 3.5 Sonnet';
+						if (modelId === 'claude-3-7-sonnet-20250219')
+							name = 'Claude 3.7 Sonnet';
+						if (modelId === 'gpt-4o') name = 'GPT-4o';
+						if (modelId === 'gpt-4-turbo') name = 'GPT-4 Turbo';
+						if (modelId === 'sonar-pro') name = 'Perplexity Sonar Pro';
+						if (modelId === 'sonar-mini') name = 'Perplexity Sonar Mini';
+					}
 
 					available.push({
 						id: modelId,
@@ -1159,6 +1194,51 @@ function getBaseUrlForRole(role, explicitRoot = null) {
 	return undefined;
 }
 
+/**
+ * Get the operating mode for rules/commands filtering.
+ * Priority order:
+ * 1. Explicit CLI flag (--mode=solo|team)
+ * 2. Config file (storage.operatingMode)
+ * 3. Auth status fallback (authenticated = team, else solo)
+ *
+ * @param {string|undefined} explicitMode - Mode passed via CLI flag
+ * @returns {Promise<'solo'|'team'>} The operating mode
+ */
+async function getOperatingMode(explicitMode) {
+	// 1. CLI flag takes precedence
+	if (explicitMode === 'solo' || explicitMode === 'team') {
+		return explicitMode;
+	}
+
+	// 2. Check config file for operatingMode
+	try {
+		setSuppressConfigWarnings(true);
+		const config = getConfig(null, false, { storageType: 'api' });
+		if (config?.storage?.operatingMode) {
+			return config.storage.operatingMode;
+		}
+	} catch {
+		// Config check failed, continue to fallback
+	} finally {
+		setSuppressConfigWarnings(false);
+	}
+
+	// 3. Fallback: Check auth status
+	// If authenticated with Hamster, assume team mode
+	try {
+		const authManager = AuthManager.getInstance();
+		const credentials = await authManager.getAuthCredentials();
+		if (credentials) {
+			return 'team';
+		}
+	} catch {
+		// Auth check failed, default to solo
+	}
+
+	// Default to solo mode
+	return 'solo';
+}
+
 // Export the providers without API keys array for use in other modules
 export const providersWithoutApiKeys = [
 	CUSTOM_PROVIDERS.OLLAMA,
@@ -1227,6 +1307,8 @@ export {
 	getAnonymousTelemetryEnabled,
 	getParametersForRole,
 	getUserId,
+	// Operating mode
+	getOperatingMode,
 	// API Key Checkers (still relevant)
 	isApiKeySet,
 	getMcpApiKeyStatus,

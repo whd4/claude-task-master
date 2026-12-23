@@ -18,6 +18,7 @@ export interface ModelCost {
 
 export interface ModelData {
 	id: string;
+	name?: string;
 	provider?: string;
 	swe_score?: number | null;
 	cost_per_1m_tokens?: ModelCost | null;
@@ -159,4 +160,12 @@ export function writeConfig(config: any, projectRoot: string): boolean {
  */
 export function getAvailableModels(): ModelData[] {
 	return configManagerJs.getAvailableModels() as ModelData[];
+}
+
+/**
+ * Get Azure base URL from config
+ */
+export function getAzureBaseURL(projectRoot?: string | null): string {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	return (configManagerJs.getAzureBaseURL(projectRoot as any) as string) ?? '';
 }

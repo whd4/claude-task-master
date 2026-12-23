@@ -149,17 +149,42 @@ function addShellAliases() {
 
 		const configContent = fs.readFileSync(shellConfigFile, 'utf8');
 
-		// Define all aliases we want
+		// Define aliases we want (hamster/ham aliases are managed by Hamster CLI, not Task Master)
 		const aliases = [
 			{ name: 'tm', line: "alias tm='task-master'" },
-			{ name: 'taskmaster', line: "alias taskmaster='task-master'" },
-			{ name: 'hamster', line: "alias hamster='task-master'" },
-			{ name: 'ham', line: "alias ham='task-master'" }
+			{ name: 'taskmaster', line: "alias taskmaster='task-master'" }
 		];
 
+		// Self-healing: remove any stale hamster/ham aliases that point to task-master
+		const staleAliasPatterns = [
+			/alias hamster='task-master'\n?/g,
+			/alias ham='task-master'\n?/g
+		];
+
+		let cleanedContent = configContent;
+		for (const pattern of staleAliasPatterns) {
+			cleanedContent = cleanedContent.replace(pattern, '');
+		}
+		const removedStale = cleanedContent !== configContent;
+
+		// Clean up empty "Task Master aliases" comment blocks left behind
+		cleanedContent = cleanedContent.replace(
+			/\n# Task Master aliases added on [^\n]*\n(?=\s*\n|$)/g,
+			'\n'
+		);
+
+		if (removedStale) {
+			fs.writeFileSync(shellConfigFile, cleanedContent);
+			log(
+				'debug',
+				'Removed stale hamster/ham aliases pointing to task-master (these are managed by Hamster CLI)'
+			);
+		}
+
 		// Check which aliases are missing
+		const currentContent = removedStale ? cleanedContent : configContent;
 		const missingAliases = aliases.filter(
-			(alias) => !configContent.includes(alias.line)
+			(alias) => !currentContent.includes(alias.line)
 		);
 
 		if (missingAliases.length === 0) {
@@ -716,12 +741,21 @@ function updateStorageConfig(configPath, selectedStorage, authCredentials) {
 				process.env.TM_PUBLIC_BASE_DOMAIN ||
 				'https://tryhamster.com/api';
 
+			// Set operating mode to 'team' for cloud storage (Hamster)
+			// This determines which slash commands and rules are installed
+			config.storage.operatingMode = 'team';
+
 			// Note: Access token is stored in ~/.taskmaster/auth.json by AuthManager
 			// We don't store it in config.json for security reasons
 			log('debug', 'Connected to Hamster Studio');
 		} else {
 			// Configure for local file storage
 			config.storage.type = 'file';
+
+			// Set operating mode to 'solo' for local storage (Taskmaster standalone)
+			// This determines which slash commands and rules are installed
+			config.storage.operatingMode = 'solo';
+
 			log('debug', 'Configured storage for local file storage');
 		}
 
@@ -843,10 +877,18 @@ async function createProjectStructure(
 	};
 
 	// Helper function to create rule profiles
+	// Derives operating mode from storage selection:
+	// - 'cloud' (Hamster) -> 'team' mode
+	// - 'local' (Taskmaster standalone) -> 'solo' mode
+	const operatingMode = selectedStorage === 'cloud' ? 'team' : 'solo';
+
 	function _processSingleProfile(profileName) {
 		const profile = getRulesProfile(profileName);
 		if (profile) {
-			convertAllRulesToProfileRules(targetDir, profile);
+			// Pass operating mode to filter rules and slash commands
+			convertAllRulesToProfileRules(targetDir, profile, {
+				mode: operatingMode
+			});
 			// Also triggers MCP config setup (if applicable)
 		} else {
 			log('warn', `Unknown rule profile: ${profileName}`);

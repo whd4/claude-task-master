@@ -48,7 +48,13 @@ async function updateSubtaskById(
 	context = {},
 	outputFormat = context.mcpLog ? 'json' : 'text'
 ) {
-	const { session, mcpLog, projectRoot: providedProjectRoot, tag } = context;
+	const {
+		session,
+		mcpLog,
+		projectRoot: providedProjectRoot,
+		tag,
+		metadata
+	} = context;
 	const logFn = mcpLog || consoleLog;
 	const isMCP = !!mcpLog;
 
@@ -67,24 +73,18 @@ async function updateSubtaskById(
 	try {
 		report('info', `Updating subtask ${subtaskId} with prompt: "${prompt}"`);
 
+		// Basic validation - ID must be present
+		if (!subtaskId || typeof subtaskId !== 'string') {
+			throw new Error('Subtask ID cannot be empty.');
+		}
+		// Allow metadata-only updates (no prompt required if metadata is provided)
 		if (
-			!subtaskId ||
-			typeof subtaskId !== 'string' ||
-			!subtaskId.includes('.')
+			(!prompt || typeof prompt !== 'string' || prompt.trim() === '') &&
+			!metadata
 		) {
 			throw new Error(
-				`Invalid subtask ID format: ${subtaskId}. Subtask ID must be in format "parentId.subtaskId"`
+				'Prompt cannot be empty unless metadata is provided. Please provide context for the subtask update or metadata to merge.'
 			);
-		}
-
-		if (!prompt || typeof prompt !== 'string' || prompt.trim() === '') {
-			throw new Error(
-				'Prompt cannot be empty. Please provide context for the subtask update.'
-			);
-		}
-
-		if (!fs.existsSync(tasksPath)) {
-			throw new Error(`Tasks file not found at path: ${tasksPath}`);
 		}
 
 		const projectRoot = providedProjectRoot || findProjectRoot();
@@ -93,7 +93,7 @@ async function updateSubtaskById(
 		}
 
 		// --- BRIDGE: Try remote update first (API storage) ---
-		// In API storage, subtask IDs like "1.2" or "TAS-49.1" are just regular task IDs
+		// In API storage, subtask IDs like "HAM-2611" are just regular task IDs
 		// So update-subtask and update-task work identically
 		const remoteResult = await tryUpdateViaRemote({
 			taskId: subtaskId,
@@ -102,6 +102,7 @@ async function updateSubtaskById(
 			tag,
 			appendMode: true, // Subtask updates are always append mode
 			useResearch,
+			metadata,
 			isMCP,
 			outputFormat,
 			report
@@ -117,6 +118,17 @@ async function updateSubtaskById(
 		}
 		// Otherwise fall through to file-based logic below
 		// --- End BRIDGE ---
+
+		// For file storage, validate the subtask ID format (must contain a dot)
+		if (!subtaskId.includes('.')) {
+			throw new Error(
+				`Invalid subtask ID format: ${subtaskId}. In solo mode, subtask ID must be in format "parentId.subtaskId" (e.g., "5.2").`
+			);
+		}
+
+		if (!fs.existsSync(tasksPath)) {
+			throw new Error(`Tasks file not found at path: ${tasksPath}`);
+		}
 
 		const data = readJSON(tasksPath, projectRoot, tag);
 		if (!data || !data.tasks) {
@@ -161,6 +173,30 @@ async function updateSubtaskById(
 		}
 
 		const subtask = parentTask.subtasks[subtaskIndex];
+
+		// --- Metadata-Only Update (Fast Path) ---
+		// If only metadata is provided (no prompt), skip AI and just update metadata
+		if (metadata && (!prompt || prompt.trim() === '')) {
+			report('info', `Metadata-only update for subtask ${subtaskId}`);
+			// Merge new metadata with existing
+			subtask.metadata = {
+				...(subtask.metadata || {}),
+				...metadata
+			};
+			parentTask.subtasks[subtaskIndex] = subtask;
+			writeJSON(tasksPath, data, projectRoot, tag);
+			report(
+				'success',
+				`Successfully updated metadata for subtask ${subtaskId}`
+			);
+
+			return {
+				updatedSubtask: subtask,
+				telemetryData: null,
+				tagInfo: { tag }
+			};
+		}
+		// --- End Metadata-Only Update ---
 
 		// --- Context Gathering ---
 		let gatheredContext = '';
@@ -318,7 +354,7 @@ async function updateSubtaskById(
 			// Check if the string is not empty
 			const timestamp = new Date().toISOString();
 			const formattedBlock = `<info added on ${timestamp}>\n${generatedContentString.trim()}\n</info added on ${timestamp}>`;
-			newlyAddedSnippet = formattedBlock; // <--- ADD THIS LINE: Store for display
+			newlyAddedSnippet = formattedBlock;
 
 			subtask.details =
 				(subtask.details ? subtask.details + '\n' : '') + formattedBlock;
@@ -331,6 +367,14 @@ async function updateSubtaskById(
 		}
 
 		const updatedSubtask = parentTask.subtasks[subtaskIndex];
+
+		// Merge metadata if provided (preserve existing metadata)
+		if (metadata) {
+			updatedSubtask.metadata = {
+				...(updatedSubtask.metadata || {}),
+				...metadata
+			};
+		}
 
 		if (outputFormat === 'text' && getDebugFlag(session)) {
 			console.log(

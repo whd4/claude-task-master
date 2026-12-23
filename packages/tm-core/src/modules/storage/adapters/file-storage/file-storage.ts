@@ -2,6 +2,7 @@
  * @fileoverview Refactored file-based storage implementation for Task Master
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import {
 	ERROR_CODES,
@@ -11,7 +12,10 @@ import type {
 	IStorage,
 	LoadTasksOptions,
 	StorageStats,
-	UpdateStatusResult
+	UpdateStatusResult,
+	WatchEvent,
+	WatchOptions,
+	WatchSubscription
 } from '../../../../common/interfaces/storage.interface.js';
 import type {
 	Task,
@@ -216,6 +220,7 @@ export class FileStorage implements IStorage {
 
 	/**
 	 * Save tasks for a specific tag in the single tasks.json file
+	 * Uses modifyJson for atomic read-modify-write to prevent lost updates
 	 */
 	async saveTasks(tasks: Task[], tag?: string): Promise<void> {
 		const filePath = this.pathResolver.getTasksPath();
@@ -223,17 +228,6 @@ export class FileStorage implements IStorage {
 
 		// Ensure directory exists
 		await this.fileOps.ensureDir(this.pathResolver.getTasksDir());
-
-		// Get existing data from the file
-		let existingData: any = {};
-		try {
-			existingData = await this.fileOps.readJson(filePath);
-		} catch (error: any) {
-			if (error.code !== 'ENOENT') {
-				throw new Error(`Failed to read existing tasks: ${error.message}`);
-			}
-			// File doesn't exist, start with empty data
-		}
 
 		// Create metadata for this tag
 		const metadata: TaskMetadata = {
@@ -247,47 +241,49 @@ export class FileStorage implements IStorage {
 		// Normalize tasks
 		const normalizedTasks = this.normalizeTaskIds(tasks);
 
-		// Update the specific tag in the existing data structure
-		if (
-			this.formatHandler.detectFormat(existingData) === 'legacy' ||
-			Object.keys(existingData).some(
-				(key) => key !== 'tasks' && key !== 'metadata'
-			)
-		) {
-			// Legacy format - update/add the tag
-			existingData[resolvedTag] = {
-				tasks: normalizedTasks,
-				metadata
-			};
-		} else if (resolvedTag === 'master') {
-			// Standard format for master tag
-			existingData = {
-				tasks: normalizedTasks,
-				metadata
-			};
-		} else {
-			// Convert to legacy format when adding non-master tags
-			const masterTasks = existingData.tasks || [];
-			const masterMetadata = existingData.metadata || metadata;
-
-			existingData = {
-				master: {
-					tasks: masterTasks,
-					metadata: masterMetadata
-				},
-				[resolvedTag]: {
+		// Use modifyJson for atomic read-modify-write
+		await this.fileOps.modifyJson(filePath, (existingData: any) => {
+			// Update the specific tag in the existing data structure
+			if (
+				this.formatHandler.detectFormat(existingData) === 'legacy' ||
+				Object.keys(existingData).some(
+					(key) => key !== 'tasks' && key !== 'metadata'
+				)
+			) {
+				// Legacy format - update/add the tag
+				existingData[resolvedTag] = {
 					tasks: normalizedTasks,
 					metadata
-				}
-			};
-		}
+				};
+				return existingData;
+			} else if (resolvedTag === 'master') {
+				// Standard format for master tag
+				return {
+					tasks: normalizedTasks,
+					metadata
+				};
+			} else {
+				// Convert to legacy format when adding non-master tags
+				const masterTasks = existingData.tasks || [];
+				const masterMetadata = existingData.metadata || metadata;
 
-		// Write the updated file
-		await this.fileOps.writeJson(filePath, existingData);
+				return {
+					master: {
+						tasks: masterTasks,
+						metadata: masterMetadata
+					},
+					[resolvedTag]: {
+						tasks: normalizedTasks,
+						metadata
+					}
+				};
+			}
+		});
 	}
 
 	/**
 	 * Normalize task IDs - keep Task IDs as strings, Subtask IDs as numbers
+	 * Note: Uses spread operator to preserve all task properties including user-defined metadata
 	 */
 	private normalizeTaskIds(tasks: Task[]): Task[] {
 		return tasks.map((task) => ({
@@ -377,9 +373,37 @@ export class FileStorage implements IStorage {
 			throw new Error(`Task ${taskId} not found`);
 		}
 
+		const existingTask = tasks[taskIndex];
+
+		// Preserve subtask metadata when subtasks are updated
+		// AI operations don't include metadata in returned subtasks
+		let mergedSubtasks = updates.subtasks;
+		if (updates.subtasks && existingTask.subtasks) {
+			mergedSubtasks = updates.subtasks.map((updatedSubtask) => {
+				// Type-coerce IDs for comparison; fall back to title match if IDs don't match
+				const originalSubtask = existingTask.subtasks?.find(
+					(st) =>
+						String(st.id) === String(updatedSubtask.id) ||
+						(updatedSubtask.title && st.title === updatedSubtask.title)
+				);
+				// Merge metadata: preserve original and add/override with new
+				if (originalSubtask?.metadata || updatedSubtask.metadata) {
+					return {
+						...updatedSubtask,
+						metadata: {
+							...(originalSubtask?.metadata || {}),
+							...(updatedSubtask.metadata || {})
+						}
+					};
+				}
+				return updatedSubtask;
+			});
+		}
+
 		tasks[taskIndex] = {
-			...tasks[taskIndex],
+			...existingTask,
 			...updates,
+			...(mergedSubtasks && { subtasks: mergedSubtasks }),
 			id: String(taskId) // Keep consistent with normalizeTaskIds
 		};
 		await this.saveTasks(tasks, tag);
@@ -590,6 +614,7 @@ export class FileStorage implements IStorage {
 
 	/**
 	 * Create a new tag in the tasks.json file
+	 * Uses modifyJson for atomic read-modify-write to prevent lost updates
 	 */
 	async createTag(
 		tagName: string,
@@ -598,62 +623,33 @@ export class FileStorage implements IStorage {
 		const filePath = this.pathResolver.getTasksPath();
 
 		try {
-			const existingData = await this.fileOps.readJson(filePath);
-			const format = this.formatHandler.detectFormat(existingData);
+			await this.fileOps.modifyJson(filePath, (existingData: any) => {
+				const format = this.formatHandler.detectFormat(existingData);
 
-			if (format === 'legacy') {
-				// Legacy format - add new tag key
-				if (tagName in existingData) {
-					throw new TaskMasterError(
-						`Tag ${tagName} already exists`,
-						ERROR_CODES.VALIDATION_ERROR
-					);
-				}
-
-				// Get tasks to copy if specified
-				let tasksToCopy = [];
-				if (options?.copyFrom) {
-					if (
-						options.copyFrom in existingData &&
-						existingData[options.copyFrom].tasks
-					) {
-						tasksToCopy = JSON.parse(
-							JSON.stringify(existingData[options.copyFrom].tasks)
+				if (format === 'legacy') {
+					// Legacy format - add new tag key
+					if (tagName in existingData) {
+						throw new TaskMasterError(
+							`Tag ${tagName} already exists`,
+							ERROR_CODES.VALIDATION_ERROR
 						);
 					}
-				}
 
-				// Create new tag structure
-				existingData[tagName] = {
-					tasks: tasksToCopy,
-					metadata: {
-						created: new Date().toISOString(),
-						updatedAt: new Date().toISOString(),
-						description:
-							options?.description ||
-							`Tag created on ${new Date().toLocaleDateString()}`,
-						tags: [tagName]
+					// Get tasks to copy if specified
+					let tasksToCopy: any[] = [];
+					if (options?.copyFrom) {
+						if (
+							options.copyFrom in existingData &&
+							existingData[options.copyFrom].tasks
+						) {
+							tasksToCopy = JSON.parse(
+								JSON.stringify(existingData[options.copyFrom].tasks)
+							);
+						}
 					}
-				};
 
-				await this.fileOps.writeJson(filePath, existingData);
-			} else {
-				// Standard format - need to convert to legacy format first
-				const masterTasks = existingData.tasks || [];
-				const masterMetadata = existingData.metadata || {};
-
-				// Get tasks to copy (from master in this case)
-				let tasksToCopy = [];
-				if (options?.copyFrom === 'master' || !options?.copyFrom) {
-					tasksToCopy = JSON.parse(JSON.stringify(masterTasks));
-				}
-
-				const newData = {
-					master: {
-						tasks: masterTasks,
-						metadata: { ...masterMetadata, tags: ['master'] }
-					},
-					[tagName]: {
+					// Create new tag structure
+					existingData[tagName] = {
 						tasks: tasksToCopy,
 						metadata: {
 							created: new Date().toISOString(),
@@ -663,11 +659,39 @@ export class FileStorage implements IStorage {
 								`Tag created on ${new Date().toLocaleDateString()}`,
 							tags: [tagName]
 						}
-					}
-				};
+					};
 
-				await this.fileOps.writeJson(filePath, newData);
-			}
+					return existingData;
+				} else {
+					// Standard format - need to convert to legacy format first
+					const masterTasks = existingData.tasks || [];
+					const masterMetadata = existingData.metadata || {};
+
+					// Get tasks to copy (from master in this case)
+					let tasksToCopy: any[] = [];
+					if (options?.copyFrom === 'master' || !options?.copyFrom) {
+						tasksToCopy = JSON.parse(JSON.stringify(masterTasks));
+					}
+
+					return {
+						master: {
+							tasks: masterTasks,
+							metadata: { ...masterMetadata, tags: ['master'] }
+						},
+						[tagName]: {
+							tasks: tasksToCopy,
+							metadata: {
+								created: new Date().toISOString(),
+								updatedAt: new Date().toISOString(),
+								description:
+									options?.description ||
+									`Tag created on ${new Date().toLocaleDateString()}`,
+								tags: [tagName]
+							}
+						}
+					};
+				}
+			});
 		} catch (error: any) {
 			if (error.code === 'ENOENT') {
 				throw new Error('Tasks file not found - initialize project first');
@@ -678,26 +702,41 @@ export class FileStorage implements IStorage {
 
 	/**
 	 * Delete a tag from the single tasks.json file
+	 * Uses modifyJson for atomic read-modify-write to prevent lost updates
 	 */
 	async deleteTag(tag: string): Promise<void> {
 		const filePath = this.pathResolver.getTasksPath();
 
 		try {
-			const existingData = await this.fileOps.readJson(filePath);
+			// Use modifyJson to handle all cases atomically
+			let shouldDeleteFile = false;
 
-			if (this.formatHandler.detectFormat(existingData) === 'legacy') {
-				// Legacy format - remove the tag key
-				if (tag in existingData) {
-					delete existingData[tag];
-					await this.fileOps.writeJson(filePath, existingData);
-				} else {
-					throw new Error(`Tag ${tag} not found`);
+			await this.fileOps.modifyJson(filePath, (data: any) => {
+				if (
+					this.formatHandler.detectFormat(data) !== 'legacy' &&
+					tag === 'master'
+				) {
+					// Standard format - mark for file deletion after lock release
+					shouldDeleteFile = true;
+					return data; // Return unchanged, we'll delete the file after
 				}
-			} else if (tag === 'master') {
-				// Standard format - delete the entire file for master tag
+
+				if (this.formatHandler.detectFormat(data) === 'legacy') {
+					// Legacy format - remove the tag key
+					if (tag in data) {
+						delete data[tag];
+						return data;
+					} else {
+						throw new Error(`Tag ${tag} not found`);
+					}
+				} else {
+					throw new Error(`Tag ${tag} not found in standard format`);
+				}
+			});
+
+			// Delete the file if we're removing master tag from standard format
+			if (shouldDeleteFile) {
 				await this.fileOps.deleteFile(filePath);
-			} else {
-				throw new Error(`Tag ${tag} not found in standard format`);
 			}
 		} catch (error: any) {
 			if (error.code === 'ENOENT') {
@@ -709,44 +748,43 @@ export class FileStorage implements IStorage {
 
 	/**
 	 * Rename a tag within the single tasks.json file
+	 * Uses modifyJson for atomic read-modify-write to prevent lost updates
 	 */
 	async renameTag(oldTag: string, newTag: string): Promise<void> {
 		const filePath = this.pathResolver.getTasksPath();
 
 		try {
-			const existingData = await this.fileOps.readJson(filePath);
+			await this.fileOps.modifyJson(filePath, (existingData: any) => {
+				if (this.formatHandler.detectFormat(existingData) === 'legacy') {
+					// Legacy format - rename the tag key
+					if (oldTag in existingData) {
+						existingData[newTag] = existingData[oldTag];
+						delete existingData[oldTag];
 
-			if (this.formatHandler.detectFormat(existingData) === 'legacy') {
-				// Legacy format - rename the tag key
-				if (oldTag in existingData) {
-					existingData[newTag] = existingData[oldTag];
-					delete existingData[oldTag];
+						// Update metadata tags array
+						if (existingData[newTag].metadata) {
+							existingData[newTag].metadata.tags = [newTag];
+						}
 
-					// Update metadata tags array
-					if (existingData[newTag].metadata) {
-						existingData[newTag].metadata.tags = [newTag];
+						return existingData;
+					} else {
+						throw new Error(`Tag ${oldTag} not found`);
 					}
+				} else if (oldTag === 'master') {
+					// Convert standard format to legacy when renaming master
+					const masterTasks = existingData.tasks || [];
+					const masterMetadata = existingData.metadata || {};
 
-					await this.fileOps.writeJson(filePath, existingData);
+					return {
+						[newTag]: {
+							tasks: masterTasks,
+							metadata: { ...masterMetadata, tags: [newTag] }
+						}
+					};
 				} else {
-					throw new Error(`Tag ${oldTag} not found`);
+					throw new Error(`Tag ${oldTag} not found in standard format`);
 				}
-			} else if (oldTag === 'master') {
-				// Convert standard format to legacy when renaming master
-				const masterTasks = existingData.tasks || [];
-				const masterMetadata = existingData.metadata || {};
-
-				const newData = {
-					[newTag]: {
-						tasks: masterTasks,
-						metadata: { ...masterMetadata, tags: [newTag] }
-					}
-				};
-
-				await this.fileOps.writeJson(filePath, newData);
-			} else {
-				throw new Error(`Tag ${oldTag} not found in standard format`);
-			}
+			});
 		} catch (error: any) {
 			if (error.code === 'ENOENT') {
 				throw new Error(`Tag ${oldTag} not found - file doesn't exist`);
@@ -880,6 +918,68 @@ export class FileStorage implements IStorage {
 			// If state.json doesn't exist or can't be read, default to 'master'
 			return 'master';
 		}
+	}
+
+	/**
+	 * Watch for changes to tasks file
+	 * Uses fs.watch with debouncing to detect file changes
+	 */
+	async watch(
+		callback: (event: WatchEvent) => void,
+		options?: WatchOptions
+	): Promise<WatchSubscription> {
+		const tasksPath = this.pathResolver.getTasksPath();
+		const debounceMs = options?.debounceMs ?? 100;
+
+		// Ensure file exists before watching
+		const fileExists = await this.fileOps.exists(tasksPath);
+		if (!fileExists) {
+			throw new TaskMasterError(
+				'Tasks file not found. Initialize the project first.',
+				ERROR_CODES.NOT_FOUND,
+				{ path: tasksPath }
+			);
+		}
+
+		let debounceTimer: NodeJS.Timeout | undefined;
+		let closed = false;
+
+		const watcher = fs.watch(tasksPath, (eventType, filename) => {
+			if (closed) return;
+			if (filename && eventType === 'change') {
+				if (debounceTimer) {
+					clearTimeout(debounceTimer);
+				}
+				debounceTimer = setTimeout(() => {
+					if (!closed) {
+						callback({
+							type: 'change',
+							timestamp: new Date()
+						});
+					}
+				}, debounceMs);
+			}
+		});
+
+		watcher.on('error', (error) => {
+			if (!closed) {
+				callback({
+					type: 'error',
+					timestamp: new Date(),
+					error
+				});
+			}
+		});
+
+		return {
+			unsubscribe: () => {
+				closed = true;
+				if (debounceTimer) {
+					clearTimeout(debounceTimer);
+				}
+				watcher.close();
+			}
+		};
 	}
 
 	/**

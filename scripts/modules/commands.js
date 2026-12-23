@@ -48,6 +48,13 @@ import {
 import { moveTasksBetweenTags } from './task-manager/move-task.js';
 
 import {
+	getApiKeyStatusReport,
+	getAvailableModelsList,
+	getModelConfiguration,
+	setModel
+} from './task-manager/models.js';
+
+import {
 	copyTag,
 	createTag,
 	deleteTag,
@@ -71,8 +78,10 @@ import {
 	getConfig,
 	getDebugFlag,
 	getDefaultNumTasks,
+	getOperatingMode,
 	isApiKeySet,
-	isConfigFilePresent
+	isConfigFilePresent,
+	setSuppressConfigWarnings
 } from './config-manager.js';
 
 import {
@@ -136,8 +145,10 @@ import {
 	categorizeRemovalResults,
 	generateProfileRemovalSummary,
 	generateProfileSummary,
+	processRuleProfiles,
 	runInteractiveProfilesSetup
 } from '../../src/utils/profiles.js';
+import { detectInstalledIDEs } from '@tm/profiles';
 import {
 	convertAllRulesToProfileRules,
 	getRulesProfile,
@@ -161,13 +172,17 @@ function isConnectedToHamster() {
 		}
 
 		// Fallback: Check if storage type is 'api' (user selected Hamster during init)
+		// Suppress warnings during this check since we're detecting API mode
+		setSuppressConfigWarnings(true);
 		try {
-			const config = getConfig();
+			const config = getConfig(null, false, { storageType: 'api' });
 			if (config?.storage?.type === 'api') {
 				return true;
 			}
 		} catch {
 			// Config check failed, continue
+		} finally {
+			setSuppressConfigWarnings(false);
 		}
 
 		return false;
@@ -1390,10 +1405,7 @@ function registerCommands(programInstance) {
 			'Path to the tasks file',
 			TASKMASTER_TASKS_FILE
 		)
-		.option(
-			'-i, --id <id>',
-			'Subtask ID to update in format "parentId.subtaskId" (required)'
-		)
+		.option('-i, --id <id>', 'Subtask ID to update (required)')
 		.option(
 			'-p, --prompt <text>',
 			'Prompt explaining what information to add (required)'
@@ -1426,21 +1438,10 @@ function registerCommands(programInstance) {
 					process.exit(1);
 				}
 
-				// Validate subtask ID format (should contain a dot)
+				// Get subtask ID - validation happens in the core function
+				// In API storage, subtask IDs like "HAM-2611" are valid
+				// In file storage, subtask IDs must be in format "parentId.subtaskId"
 				const subtaskId = options.id;
-				if (!subtaskId.includes('.')) {
-					console.error(
-						chalk.red(
-							`Error: Invalid subtask ID format: ${subtaskId}. Subtask ID must be in format "parentId.subtaskId"`
-						)
-					);
-					console.log(
-						chalk.yellow(
-							'Usage example: task-master update-subtask --id=5.2 --prompt="Add more details about the API endpoint"'
-						)
-					);
-					process.exit(1);
-				}
 
 				if (!options.prompt) {
 					console.error(
@@ -3554,8 +3555,8 @@ ${result.result}
 		)
 		.option('--skip-install', 'Skip installing dependencies')
 		.option('--dry-run', 'Show what would be done without making changes')
-		.option('--aliases', 'Add shell aliases (tm, taskmaster, hamster, ham)')
-		.option('--no-aliases', 'Skip shell aliases (tm, taskmaster, hamster, ham)')
+		.option('--aliases', 'Add shell aliases (tm, taskmaster)')
+		.option('--no-aliases', 'Skip shell aliases (tm, taskmaster)')
 		.option('--git', 'Initialize Git repository')
 		.option('--no-git', 'Skip Git repository initialization')
 		.option('--git-tasks', 'Store tasks in Git')
@@ -4390,13 +4391,23 @@ Examples:
 			`--${RULES_SETUP_ACTION}`,
 			'Run interactive setup to select rule profiles to add'
 		)
+		.option(
+			'-m, --mode <mode>',
+			'Operating mode for filtering rules/commands (solo or team). Auto-detected from config if not specified.'
+		)
+		.option(
+			'-y, --yes',
+			'Non-interactive mode: auto-detect IDEs and install rules without prompting'
+		)
 		.addHelpText(
 			'after',
 			`
 		Examples:
-		$ task-master rules ${RULES_ACTIONS.ADD} windsurf roo          # Add Windsurf and Roo rule sets
-		$ task-master rules ${RULES_ACTIONS.REMOVE} windsurf          # Remove Windsurf rule set
-		$ task-master rules --${RULES_SETUP_ACTION}                  # Interactive setup to select rule profiles`
+		$ task-master rules ${RULES_ACTIONS.ADD}                       # Interactive setup with auto-detected IDEs pre-selected
+		$ task-master rules ${RULES_ACTIONS.ADD} -y                    # Auto-detect and install without prompting
+		$ task-master rules ${RULES_ACTIONS.ADD} windsurf roo          # Add specific profiles
+		$ task-master rules ${RULES_ACTIONS.ADD} cursor --mode=team    # Add Cursor rules for team mode only
+		$ task-master rules ${RULES_ACTIONS.REMOVE} windsurf          # Remove Windsurf rule set`
 		)
 		.action(async (action, profiles, options) => {
 			const taskMaster = initTaskMaster({});
@@ -4421,7 +4432,8 @@ Examples:
 			 */
 			if (options[RULES_SETUP_ACTION]) {
 				// Run interactive rules setup ONLY (no project init)
-				const selectedRuleProfiles = await runInteractiveProfilesSetup();
+				const selectedRuleProfiles =
+					await runInteractiveProfilesSetup(projectRoot);
 
 				if (!selectedRuleProfiles || selectedRuleProfiles.length === 0) {
 					console.log(chalk.yellow('No profiles selected. Exiting.'));
@@ -4434,29 +4446,11 @@ Examples:
 					)
 				);
 
-				for (let i = 0; i < selectedRuleProfiles.length; i++) {
-					const profile = selectedRuleProfiles[i];
-					console.log(
-						chalk.blue(
-							`Processing profile ${i + 1}/${selectedRuleProfiles.length}: ${profile}...`
-						)
-					);
-
-					if (!isValidProfile(profile)) {
-						console.warn(
-							`Rule profile for "${profile}" not found. Valid profiles: ${RULE_PROFILES.join(', ')}. Skipping.`
-						);
-						continue;
-					}
-					const profileConfig = getRulesProfile(profile);
-
-					const addResult = convertAllRulesToProfileRules(
-						projectRoot,
-						profileConfig
-					);
-
-					console.log(chalk.green(generateProfileSummary(profile, addResult)));
-				}
+				await processRuleProfiles(
+					selectedRuleProfiles,
+					projectRoot,
+					options.mode
+				);
 
 				console.log(
 					chalk.green(
@@ -4479,6 +4473,98 @@ Examples:
 					)
 				);
 				process.exit(1);
+			}
+
+			/**
+			 * 'task-master rules add' (no profiles):
+			 *
+			 * - Without -y: Opens interactive setup with auto-detected IDEs pre-selected
+			 * - With -y: Non-interactive mode, installs rules for all detected IDEs
+			 *
+			 * Example usage:
+			 *   $ task-master rules add       # Interactive setup with pre-selection
+			 *   $ task-master rules add -y    # Auto-detect and install without prompting
+			 */
+			if (
+				action === RULES_ACTIONS.ADD &&
+				(!profiles || profiles.length === 0)
+			) {
+				let selectedRuleProfiles;
+
+				if (options.yes) {
+					// Non-interactive mode: auto-detect and install
+					console.log(chalk.blue('\n🔍 Auto-detecting installed IDEs...\n'));
+
+					const detected = detectInstalledIDEs({ projectRoot });
+
+					if (detected.length === 0) {
+						console.log(
+							chalk.yellow(
+								'No IDE markers detected in this project.\n' +
+									chalk.gray(
+										'Searched for: .cursor, .claude, .windsurf, .roo, .vscode, etc.\n'
+									)
+							)
+						);
+						console.log(
+							chalk.cyan(
+								'To manually select profiles, run without -y flag:\n' +
+									'  task-master rules add\n\n' +
+									'Or specify profiles directly:\n' +
+									'  task-master rules add cursor windsurf\n'
+							)
+						);
+						return;
+					}
+
+					// Show what was detected
+					console.log(chalk.green('✓ Detected the following IDEs:\n'));
+					for (const ide of detected) {
+						console.log(
+							`  • ${ide.displayName} ${chalk.gray(`(${ide.markerPath})`)}`
+						);
+					}
+					console.log('');
+
+					selectedRuleProfiles = detected.map((d) => d.profileName);
+				} else {
+					// Interactive mode: open setup with pre-selection
+					selectedRuleProfiles = await runInteractiveProfilesSetup(projectRoot);
+				}
+
+				if (!selectedRuleProfiles || selectedRuleProfiles.length === 0) {
+					console.log(chalk.yellow('No profiles selected. Exiting.'));
+					return;
+				}
+
+				console.log(
+					chalk.blue(
+						`Installing ${selectedRuleProfiles.length} selected profile(s)...`
+					)
+				);
+
+				const addResults = await processRuleProfiles(
+					selectedRuleProfiles,
+					projectRoot,
+					options.mode
+				);
+
+				// Final summary
+				const { allSuccessfulProfiles, totalSuccess, totalFailed } =
+					categorizeProfileResults(addResults);
+				console.log(
+					chalk.green(
+						`\n✓ Successfully installed ${allSuccessfulProfiles.length} profile(s)`
+					)
+				);
+				if (totalSuccess > 0) {
+					console.log(
+						chalk.gray(
+							`  ${totalSuccess} files processed, ${totalFailed} failed`
+						)
+					);
+				}
+				return;
 			}
 
 			if (!profiles || profiles.length === 0) {
@@ -4527,9 +4613,11 @@ Examples:
 
 				if (action === RULES_ACTIONS.ADD) {
 					console.log(chalk.blue(`Adding rules for profile: ${profile}...`));
+					const mode = await getOperatingMode(options.mode);
 					const addResult = convertAllRulesToProfileRules(
 						projectRoot,
-						profileConfig
+						profileConfig,
+						{ mode }
 					);
 					console.log(
 						chalk.blue(`Completed adding rules for profile: ${profile}`)
@@ -5162,6 +5250,15 @@ Examples:
 }
 
 /**
+ * Load the TUI module (coming soon)
+ * @returns {Promise<object|null>} null - TUI not yet available
+ */
+async function loadTUI() {
+	// TUI is coming soon - return null for now
+	return null;
+}
+
+/**
  * Launch the interactive TUI REPL
  */
 async function launchREPL() {
@@ -5169,10 +5266,8 @@ async function launchREPL() {
 	const tui = await loadTUI();
 
 	if (!tui) {
-		// Fallback to help if TUI not available
-		console.log(
-			chalk.yellow('TUI mode not available. Install @tm/tui to enable.')
-		);
+		// TUI coming soon - show help for now
+		console.log(chalk.yellow('TUI mode coming soon!'));
 		console.log(chalk.dim('Showing help instead...\n'));
 		if (isConnectedToHamster()) {
 			displayHamsterHelp();
@@ -5310,13 +5405,21 @@ async function runCLI(argv = process.argv) {
 		// Display banner if not in a pipe (except for init/start/repl commands which have their own)
 		const isInitCommand = argv.includes('init');
 		const isREPLCommand = argv.includes('tui') || argv.includes('repl');
-		if (process.stdout.isTTY && !isInitCommand && !isREPLCommand) {
+		const noBanner = argv.includes('--no-banner');
+		if (process.stdout.isTTY && !isInitCommand && !isREPLCommand && !noBanner) {
 			displayBanner();
 		}
 
-		// Check for updates BEFORE executing the command
+		// Check for updates BEFORE executing the command (skip entirely in test/CI mode)
+		const skipAutoUpdate =
+			process.env.TASKMASTER_SKIP_AUTO_UPDATE === '1' ||
+			process.env.CI ||
+			process.env.NODE_ENV === 'test';
+
 		const currentVersion = getTaskMasterVersion();
-		const updateInfo = await checkForUpdate(currentVersion);
+		const updateInfo = skipAutoUpdate
+			? { currentVersion, latestVersion: currentVersion, needsUpdate: false }
+			: await checkForUpdate(currentVersion);
 
 		if (updateInfo.needsUpdate) {
 			// Display the upgrade notification first
@@ -5340,7 +5443,9 @@ async function runCLI(argv = process.argv) {
 		// NOTE: getConfig() might be called during setupCLI->registerCommands if commands need config
 		// This means the ConfigurationError might be thrown here if configuration file is missing.
 		const programInstance = setupCLI();
-		await programInstance.parseAsync(argv);
+		// Filter out --no-banner since it's handled above and not a Commander option
+		const filteredArgv = argv.filter((arg) => arg !== '--no-banner');
+		await programInstance.parseAsync(filteredArgv);
 
 		// Check if migration has occurred and show FYI notice once
 		try {

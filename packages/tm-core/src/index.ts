@@ -36,14 +36,21 @@ export type * from './common/types/index.js';
 // Common interfaces
 export type * from './common/interfaces/index.js';
 
-// Storage interfaces - TagInfo and TagsWithStatsResult
+// Storage interfaces - TagInfo, TagsWithStatsResult, and Watch types
 export type {
 	TagInfo,
-	TagsWithStatsResult
+	TagsWithStatsResult,
+	WatchEvent,
+	WatchEventType,
+	WatchOptions,
+	WatchSubscription
 } from './common/interfaces/storage.interface.js';
 
 // Storage adapters - FileStorage for direct local file access
 export { FileStorage } from './modules/storage/index.js';
+
+// File operations - for atomic file modifications
+export { FileOperations } from './modules/storage/adapters/file-storage/file-operations.js';
 
 // Constants
 export * from './common/constants/index.js';
@@ -57,6 +64,9 @@ export * from './utils/time.utils.js';
 
 // Task validation schemas
 export * from './modules/tasks/validation/index.js';
+
+// Zod schemas for validation
+export * from './common/schemas/index.js';
 
 // ========== Domain-Specific Type Exports ==========
 
@@ -96,6 +106,13 @@ export {
 	type LocalOnlyCommand
 } from './modules/auth/index.js';
 
+// Auth error utilities (shared with CLI)
+export {
+	isSupabaseAuthError,
+	AUTH_ERROR_MESSAGES,
+	isRecoverableStaleSessionError
+} from './modules/auth/index.js';
+
 // Brief types
 export type { Brief } from './modules/briefs/types.js';
 export type { TagWithStats } from './modules/briefs/services/brief-service.js';
@@ -133,6 +150,16 @@ export type {
 	TaskComplexityData
 } from './modules/reports/types.js';
 
+// Loop types
+export type {
+	LoopPreset,
+	LoopConfig,
+	LoopIteration,
+	LoopResult,
+	LoopOutputCallbacks
+} from './modules/loop/index.js';
+export { LoopDomain, PRESET_NAMES } from './modules/loop/index.js';
+
 // Prompts types
 export type {
 	PromptAction,
@@ -161,7 +188,11 @@ export { BriefService } from './modules/briefs/services/brief-service.js';
 // Workflow - Advanced
 export { WorkflowOrchestrator } from './modules/workflow/orchestrators/workflow-orchestrator.js';
 export { WorkflowStateManager } from './modules/workflow/managers/workflow-state-manager.js';
-export { WorkflowService } from './modules/workflow/services/workflow.service.js';
+export {
+	WorkflowService,
+	type TaskStatusUpdater,
+	type WorkflowServiceOptions
+} from './modules/workflow/services/workflow.service.js';
 export type { SubtaskInfo } from './modules/workflow/types.js';
 
 // Git - Advanced
@@ -176,6 +207,17 @@ export {
 	type GenerateTaskFilesOptions,
 	type GenerateTaskFilesResult
 } from './modules/tasks/services/task-file-generator.service.js';
+
+// Task filtering utilities
+export {
+	buildBlocksMap,
+	filterReadyTasks,
+	filterBlockingTasks,
+	ACTIONABLE_STATUSES,
+	type TaskWithBlocks,
+	type InvalidDependency,
+	type BuildBlocksMapResult
+} from './modules/tasks/utils/index.js';
 
 // Integration - Advanced
 export {

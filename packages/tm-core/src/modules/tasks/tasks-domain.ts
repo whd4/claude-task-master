@@ -36,6 +36,11 @@ import type {
 } from './services/preflight-checker.service.js';
 import type { TaskValidationResult } from './services/task-loader.service.js';
 import type { ExpandTaskResult } from '../integration/services/task-expansion.service.js';
+import type {
+	WatchEvent,
+	WatchOptions,
+	WatchSubscription
+} from '../../common/interfaces/storage.interface.js';
 
 /**
  * Tasks Domain - Unified API for all task operations
@@ -147,6 +152,40 @@ export class TasksDomain {
 	 */
 	async getNext(tag?: string): Promise<Task | null> {
 		return this.taskService.getNextTask(tag);
+	}
+
+	/**
+	 * Get count of tasks and their subtasks matching a status
+	 * Useful for determining work remaining, progress tracking, or setting loop iterations
+	 *
+	 * @param status - Task status to count (e.g., 'pending', 'done', 'in-progress')
+	 * @param tag - Optional tag to filter tasks
+	 * @returns Total count of matching tasks + matching subtasks
+	 */
+	async getCount(status: TaskStatus, tag?: string): Promise<number> {
+		// Fetch ALL tasks to ensure we count subtasks across all parent tasks
+		// (a parent task may have different status than its subtasks)
+		const result = await this.list({ tag });
+
+		let count = 0;
+		for (const task of result.tasks) {
+			// Count the task if it matches the status
+			if (task.status === status) {
+				count++;
+			}
+
+			// Count subtasks with matching status
+			if (task.subtasks && task.subtasks.length > 0) {
+				for (const subtask of task.subtasks) {
+					// For pending, also count subtasks without status (default to pending)
+					if (subtask.status === status || (status === 'pending' && !subtask.status)) {
+						count++;
+					}
+				}
+			}
+		}
+
+		return count;
 	}
 
 	// ========== Task Status Management ==========
@@ -387,6 +426,25 @@ export class TasksDomain {
 	 */
 	getStorageType(): 'file' | 'api' {
 		return this.taskService.getStorageType();
+	}
+
+	// ========== Watch ==========
+
+	/**
+	 * Watch for changes to tasks
+	 * For file storage: uses fs.watch on tasks.json with debouncing
+	 * For API storage: uses Supabase Realtime subscriptions
+	 *
+	 * @param callback - Function called when tasks change
+	 * @param options - Watch options (debounce, tag)
+	 * @returns Subscription handle with unsubscribe method
+	 */
+	async watch(
+		callback: (event: WatchEvent) => void,
+		options?: WatchOptions
+	): Promise<WatchSubscription> {
+		const storage = this.taskService.getStorage();
+		return storage.watch(callback, options);
 	}
 
 	// ========== Task File Generation ==========

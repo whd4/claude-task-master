@@ -5,49 +5,28 @@
 		"email": "ralph@tryhamster.com"
 	},
 	"metadata": {
-		"description": "Official marketplace for Taskmaster AI - AI-powered task management with intelligent orchestration, subagents, skills, and ultrathink analysis",
-		"version": "1.1.0",
-		"updated": "2026-01-26"
+		"description": "Official marketplace for Taskmaster AI - AI-powered task management for ambitious development",
+		"version": "1.0.0"
 	},
 	"plugins": [
 		{
 			"name": "taskmaster",
 			"source": "./packages/claude-code-plugin",
-			"description": "AI-powered task management system with intelligent orchestration, specialized subagents, ultrathink analysis, and automated workflows for ambitious development projects",
+			"description": "AI-powered task management system for ambitious development workflows with intelligent orchestration, complexity analysis, and automated coordination",
 			"author": {
 				"name": "Hamster"
 			},
 			"homepage": "https://github.com/eyaltoledano/claude-task-master",
 			"repository": "https://github.com/eyaltoledano/claude-task-master",
-			"documentation": "https://docs.task-master.dev",
 			"keywords": [
 				"task-management",
 				"ai",
 				"workflow",
 				"orchestration",
 				"automation",
-				"mcp",
-				"subagents",
-				"skills",
-				"ultrathink",
-				"planning",
-				"agentic"
+				"mcp"
 			],
-			"category": "productivity",
-			"features": [
-				"10 specialized skills for task management workflows",
-				"7 intelligent subagents (orchestrator, executor, checker, planner, researcher, debugger, background-worker)",
-				"45+ slash commands for comprehensive task operations",
-				"Ultrathink mode for complex analysis and architecture decisions",
-				"Plan mode for safe read-only exploration",
-				"Lifecycle hooks for automated task tracking",
-				"MCP integration for tool connectivity",
-				"Background task execution for parallel operations"
-			],
-			"requirements": {
-				"claude-code": ">=1.0.0",
-				"node": ">=18.0.0"
-			}
+			"category": "productivity"
 		}
 	]
 }

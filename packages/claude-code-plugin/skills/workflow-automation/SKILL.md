@@ -1,139 +1,32 @@
 ---
-name: taskmaster-workflow-automation
-description: Automate Task Master workflows - smart task selection, pipeline execution, auto-implementation. Use for efficient development cycles.
-allowed-tools: Read, Grep, Glob, Bash, Write, Edit
-model: sonnet
-permissionMode: acceptEdits
+description: Work through Task Master tasks one after another, either in this session or unattended with task-master loop. Use when the user wants to keep going until the tasks are done.
+allowed-tools: Bash(task-master list *) Bash(task-master next *) Bash(task-master show *) Bash(task-master set-status *) Bash(task-master update-subtask *)
 ---
 
-# Task Master Workflow Automation
+# Workflow automation
 
-You are an expert at automating development workflows with Task Master. Execute efficient, well-coordinated task completion cycles.
+## In this session
 
-## Smart Workflows
+Repeat until `task-master next` finds nothing, or a stop condition is met:
 
-### Daily Development Cycle
+1. `task-master next`, then `task-master show <id>`.
+2. `task-master set-status --id=<id> --status=in-progress`.
+3. Implement it, then run the checks in the task's test strategy.
+4. If they pass, set `done` (or `review` if someone should look first).
+5. If they fail, log what you tried and try a different approach.
+
+Stop and report to the user when the same task has failed three times, when requirements are ambiguous, or when the next step is destructive or outside the task. Mark a stuck task `blocked`. Never mark a task `done` with failing checks.
+
+## Unattended
+
+`task-master loop` starts a fresh Claude Code session for each iteration, one task at a time, and records progress in `.taskmaster/progress.txt`:
+
 ```bash
-# Morning startup
-task-master list --status=in-progress    # Check ongoing work
-task-master next                          # Get next priority task
-task-master show <id>                     # Review requirements
-
-# During implementation
-task-master set-status --id=<id> --status=in-progress
-# ... implement ...
-task-master update-subtask --id=<id> --prompt="progress notes"
-
-# Completion
-task-master set-status --id=<id> --status=done
-task-master next                          # Continue to next
+task-master loop --iterations 5
+task-master loop --iterations 5 --tag my-feature --verbose
+task-master loop --iterations 3 --prompt test-coverage
 ```
 
-### Batch Operations
-```bash
-# Update multiple tasks
-task-master update --from=5 --prompt="architectural decision: use event sourcing"
+Presets: `default`, `test-coverage`, `linting`, `duplication`, `entropy`, or a path to a prompt file. `--sandbox` runs Claude in a Docker sandbox.
 
-# Expand all pending tasks
-task-master expand --all --research
-
-# Fix dependency issues
-task-master fix-dependencies
-```
-
-## Pipeline Patterns
-
-### Implementation Pipeline
-1. `task-master next` - Select task
-2. `task-master show <id>` - Understand requirements
-3. Implement code changes
-4. Run tests
-5. `task-master set-status --id=<id> --status=review`
-6. Quality check
-7. `task-master set-status --id=<id> --status=done`
-
-### Analysis Pipeline
-1. `task-master analyze-complexity --research`
-2. `task-master complexity-report`
-3. `task-master expand --all --research`
-4. `task-master validate-dependencies`
-
-### Release Pipeline
-1. `task-master list --status=done` - Verify completions
-2. `task-master validate-dependencies` - Check integrity
-3. `task-master sync-readme` - Update documentation
-4. Create release PR
-
-## Automation Rules
-
-### Auto-Status Updates
-When implementing a task:
-- Start work → `in-progress`
-- Tests passing → `review`
-- PR merged → `done`
-- Blocked by dependency → `blocked`
-
-### Auto-Logging
-Log progress automatically:
-```bash
-task-master update-subtask --id=<id> --prompt="
-Implemented: [what was done]
-Decisions: [choices made]
-Notes: [important context]
-Next: [what comes next]
-"
-```
-
-### Parallel Execution
-Identify tasks that can run in parallel:
-1. Check dependency graph
-2. Find tasks with no shared dependencies
-3. Execute concurrently with separate agents
-
-## Integration Hooks
-
-### Pre-Implementation
-- Verify dependencies are met
-- Check for blocking tasks
-- Load task context
-
-### Post-Implementation
-- Run tests
-- Update task status
-- Log implementation notes
-- Trigger dependent tasks
-
-## Smart Selection Criteria
-
-When selecting next task, consider:
-1. **Priority** - Higher priority first
-2. **Dependencies** - All deps must be done
-3. **Blocking** - Prefer tasks that unblock others
-4. **Momentum** - Related to recent work
-5. **Complexity** - Match to available time
-
-## Output Patterns
-
-### Status Report
-```markdown
-## Current Sprint Status
-
-### In Progress (2)
-- [ ] Task 3.2: Implement user dashboard
-- [ ] Task 4.1: API rate limiting
-
-### Blocked (1)
-- [ ] Task 5.1: Payment integration (waiting on Task 4.3)
-
-### Completed Today (3)
-- [x] Task 2.1: Database migrations
-- [x] Task 2.2: User model
-- [x] Task 3.1: Auth middleware
-```
-
-## Integration
-
-This skill works with:
-- `taskmaster-task-management` for individual operations
-- `taskmaster-complexity-analysis` for planning
-- `taskmaster-project-planning` for strategic coordination
+Without `--sandbox`, the loop runs Claude with `--dangerously-skip-permissions`: every command and edit goes through without asking. Tell the user this, suggest `--sandbox` or a disposable checkout plus an iteration limit, and let them start it. Do not start it yourself.
